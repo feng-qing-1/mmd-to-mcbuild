@@ -1,0 +1,10 @@
+[警告] 预览渲染第 1 次未完成（Blender 偶发提前退出），自动重试…
+[错误] 预览渲染失败（已重试），日志尾部：
+[OK] preview frame 70
+[OK] preview frame 92
+[OK] preview frame 115
+[OK] preview frame 138
+[OK] preview frame 161
+Blender 5.2.0 LTS (hash fbe6228777e7 built 2026-07-14 01:35:40)
+
+Blender quit

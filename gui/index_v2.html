@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MMD to MC Build</title>
+<style>
+  /* ===== 设计令牌 ===== */
+  :root {
+    --bg: #F3F6F2;            /* 页面底色：带一点绿意的暖灰 */
+    --card: #FFFFFF;
+    --line: #DEE7DD;
+    --text: #22301F;
+    --sub: #6B7A6E;
+    --accent: #2F9E63;        /* 主色：MC 草绿 */
+    --accent-dark: #268554;
+    --accent-bg: #E4F5EB;
+    --danger: #C4443C;
+    --danger-bg: #FCECEA;
+    --log-bg: #16211A;        /* 日志深色底 */
+    --log-text: #C9D8CC;
+    --log-ok: #86D99B;
+    --log-err: #F0938F;
+    --radius-card: 16px;
+    --radius-ctl: 12px;
+    --shadow: 0 1px 3px rgba(34,48,31,.06), 0 4px 14px rgba(34,48,31,.05);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text);
+    font-size: 14px; line-height: 1.6;
+    padding: 18px 22px;
+    -webkit-user-select: none; user-select: none;
+  }
+  .path-chip, #log { -webkit-user-select: text; user-select: text; }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+
+  /* ===== 头部 ===== */
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
+  h1 { font-size: 20px; font-weight: 600; letter-spacing: .2px; }
+  h1 .logo { color: var(--accent); }
+  .sub { color: var(--sub); font-size: 12.5px; margin-bottom: 14px; }
+  .spacer { flex: 1; }
+
+  /* ===== 状态徽章（四态）===== */
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 14px; border-radius: 999px;
+    font-size: 12.5px; font-weight: 500;
+    background: #ECEFEB; color: var(--sub); border: 1px solid var(--line);
+  }
+  .badge .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .badge.running { background: var(--accent-bg); color: var(--accent-dark); border-color: #BCE3CB; }
+  .badge.running .dot { animation: pulse 1.2s ease-in-out infinite; }
+  .badge.done { background: var(--accent-bg); color: var(--accent-dark); border-color: #BCE3CB; }
+  .badge.failed { background: var(--danger-bg); color: var(--danger); border-color: #F2C7C3; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+  /* ===== 卡片 ===== */
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius-card); box-shadow: var(--shadow);
+    padding: 16px 18px; margin-bottom: 12px;
+  }
+  .step-title { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 50%; flex: none;
+    background: var(--accent); color: #fff;
+    font-size: 12.5px; font-weight: 600; text-align: center; line-height: 22px;
+    align-self: center;
+  }
+  .step-title h2 { font-size: 15px; font-weight: 600; }
+  .step-title .hint { color: var(--sub); font-size: 12px; }
+
+  /* ===== 文件拖放区 ===== */
+  .drop {
+    border: 2px dashed #C4D4C4; border-radius: var(--radius-ctl);
+    background: #FAFCF9; cursor: pointer;
+    transition: border-color .15s, background .15s;
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 16px; margin-bottom: 10px;
+  }
+  .drop:last-child { margin-bottom: 0; }
+  .drop:hover { border-color: var(--accent); background: var(--accent-bg); }
+  .drop.dragging { border-color: var(--accent); background: var(--accent-bg); border-style: solid; }
+  .drop.has-file { border-style: solid; border-color: #BCE3CB; background: var(--accent-bg); }
+  .drop .icon { font-size: 24px; flex: none; }
+  .drop .dt { flex: 1; min-width: 0; }
+  .drop .dt b { font-size: 14px; display: block; }
+  .drop .dt span { font-size: 12px; color: var(--sub); }
+  .path-chip {
+    margin-top: 4px; font-size: 12px; font-family: Consolas, monospace;
+    color: var(--accent-dark);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    direction: rtl; text-align: left;   /* 长路径显示末段 */
+  }
+  .btn-clear {
+    flex: none; width: 26px; height: 26px; border-radius: 50%;
+    border: none; background: rgba(0,0,0,.06); color: var(--sub);
+    font-size: 13px; cursor: pointer; line-height: 1;
+  }
+  .btn-clear:hover { background: var(--danger-bg); color: var(--danger); }
+  .drop.small { padding: 10px 16px; }
+  .drop.small .icon { font-size: 20px; }
+
+  /* ===== 参数区 ===== */
+  .params { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
+  .param label { font-size: 13px; color: var(--sub); display: flex; justify-content: space-between; margin-bottom: 6px; }
+  .param label b { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); height: 26px; cursor: pointer; }
+  .presets { display: flex; gap: 6px; margin-top: 4px; }
+  .presets button {
+    font-family: inherit; font-size: 11.5px; padding: 2px 10px;
+    border-radius: 999px; border: 1px solid var(--line);
+    background: var(--card); color: var(--sub); cursor: pointer;
+  }
+  .presets button:hover { border-color: var(--accent); color: var(--accent-dark); background: var(--accent-bg); }
+  input[type="number"] {
+    font-family: inherit; font-size: 14px; width: 100%;
+    border: 1px solid var(--line); border-radius: var(--radius-ctl);
+    padding: 7px 12px; background: #FAFCF9; color: var(--text);
+  }
+  input[type="number"]:focus { outline: 2px solid var(--accent-bg); border-color: var(--accent); }
+  .param .note { font-size: 11.5px; color: var(--sub); margin-top: 4px; }
+
+  .fmt-row { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; }
+  .fmt-row .flabel { font-size: 13px; color: var(--sub); }
+  .pill-check { position: relative; }
+  .pill-check input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
+  .pill-check span {
+    display: inline-block; padding: 5px 16px; border-radius: 999px;
+    border: 1.5px solid var(--line); background: var(--card);
+    font-size: 13px; color: var(--sub); cursor: pointer;
+    transition: all .15s;
+  }
+  .pill-check input:checked + span {
+    border-color: var(--accent); background: var(--accent-bg);
+    color: var(--accent-dark); font-weight: 600;
+  }
+  .pill-check input:focus-visible + span { outline: 2px solid var(--accent); }
+
+  /* ===== 转换按钮 ===== */
+  .btn-run {
+    width: 100%; font-family: inherit; cursor: pointer;
+    background: var(--accent); color: #fff;
+    border: none; border-radius: var(--radius-ctl);
+    font-size: 16px; font-weight: 600; padding: 13px;
+    letter-spacing: 1px;
+    box-shadow: 0 2px 6px rgba(47,158,99,.35);
+    transition: background .15s, transform .1s;
+  }
+  .btn-run:hover:not(:disabled) { background: var(--accent-dark); }
+  .btn-run:active:not(:disabled) { transform: scale(.985); }
+  .btn-run:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+
+  /* ===== 结果区 ===== */
+  #resultArea { display: none; }
+  #resultArea.show { display: block; animation: rise .25s ease-out; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .result-hero { display: flex; align-items: center; gap: 14px; }
+  .result-hero .big-icon { font-size: 36px; flex: none; }
+  .result-hero h3 { font-size: 16px; margin-bottom: 2px; }
+  .result-hero p { font-size: 12.5px; color: var(--sub); }
+  .result-hero.failed h3 { color: var(--danger); }
+  .err-detail {
+    margin-top: 10px; padding: 8px 12px; border-radius: 8px;
+    background: var(--danger-bg); color: var(--danger);
+    font-size: 12px; font-family: Consolas, monospace;
+    white-space: pre-wrap; word-break: break-all;
+    max-height: 80px; overflow-y: auto;
+  }
+  .file-cards { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .file-card {
+    display: flex; align-items: center; gap: 10px;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: #FAFCF9; padding: 8px 14px;
+    font-size: 12.5px; max-width: 100%;
+  }
+  .file-card .ficon { font-size: 18px; }
+  .file-card .fname {
+    font-family: Consolas, monospace; max-width: 340px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .file-card .ftag {
+    flex: none; font-size: 11px; font-weight: 600;
+    background: var(--accent-bg); color: var(--accent-dark);
+    border-radius: 999px; padding: 2px 9px;
+  }
+  .pop { animation: pop .35s ease-out; }
+  @keyframes pop { 0% { transform: scale(.96); } 60% { transform: scale(1.02); } 100% { transform: scale(1); } }
+
+  /* ===== 日志折叠面板 ===== */
+  .log-panel { margin-bottom: 0; }
+  .log-head {
+    display: flex; align-items: center; cursor: pointer;
+    user-select: none; -webkit-user-select: none;
+  }
+  .log-head h2 { font-size: 13.5px; font-weight: 600; color: var(--sub); }
+  .log-head .chev { transition: transform .2s; color: var(--sub); font-size: 12px; }
+  .log-panel.open .log-head .chev { transform: rotate(180deg); }
+  #log {
+    display: none;
+    margin-top: 10px;
+    background: var(--log-bg); color: var(--log-text);
+    border-radius: 10px;
+    font-family: Consolas, monospace; font-size: 12px; line-height: 1.55;
+    height: 220px; overflow-y: auto; padding: 10px 14px;
+    white-space: pre-wrap; word-break: break-all;
+    -webkit-user-select: text; user-select: text;
+  }
+  .log-panel.open #log { display: block; }
+  #log .ok { color: var(--log-ok); }
+  #log .err { color: var(--log-err); }
+
+  /* ===== 底栏按钮 ===== */
+  .btn-ghost {
+    font-family: inherit; font-size: 13px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: var(--radius-ctl); padding: 8px 16px;
+    transition: background .15s;
+  }
+  .btn-ghost:hover { background: var(--accent-bg); border-color: var(--accent); }
+</style>
+</head>
+<body>
+  <header>
+    <h1><span class="logo">▚</span> MMD to MC Build</h1>
+    <span class="spacer"></span>
+    <span class="badge" id="badge"><span class="dot"></span><span id="badgeText">待机</span></span>
+  </header>
+  <div class="sub">把 MMD 模型变成 Minecraft 方块建筑 · 本地转换，文件不上传</div>
+
+  <!-- 第 1 步：选文件 -->
+  <div class="card">
+    <div class="step-title"><span class="step-num">1</span><h2>选择文件</h2><span class="hint">也可以直接把文件拖进窗口</span></div>
+    <div class="drop" id="dropPmx" tabindex="0" role="button" aria-label="选择 PMX 模型">
+      <span class="icon">🧍</span>
+      <div class="dt">
+        <b>PMX 模型 <span style="color:var(--danger);font-size:12px;">必选</span></b>
+        <span>点击选择，或拖入 .pmx 文件</span>
+        <div class="path-chip" id="pmxPath" style="display:none;"></div>
+      </div>
+      <button class="btn-clear" id="btnClearPmx" style="display:none;" title="清除">✕</button>
+    </div>
+    <div class="drop small" id="dropVmd" tabindex="0" role="button" aria-label="选择 VMD 动作">
+      <span class="icon">🕺</span>
+      <div class="dt">
+        <b>VMD 动作 <span style="color:var(--sub);font-size:12px;">可选</span></b>
+        <span>不选则用模型默认站姿</span>
+        <div class="path-chip" id="vmdPath" style="display:none;"></div>
+      </div>
+      <button class="btn-clear" id="btnClearVmd" style="display:none;" title="清除">✕</button>
+    </div>
+  </div>
+
+  <!-- 第 2 步：调参数 -->
+  <div class="card">
+    <div class="step-title"><span class="step-num">2</span><h2>调整参数</h2></div>
+    <div class="params">
+      <div class="param">
+        <label>目标高度 <b id="heightVal">380 格</b></label>
+        <input type="range" id="height" min="8" max="384" value="380" step="1">
+        <div class="presets">
+          <button data-h="64">64 · 摆件</button>
+          <button data-h="128">128 · 中型</button>
+          <button data-h="256">256 · 大型</button>
+          <button data-h="380">380 · 撑满</button>
+        </div>
+      </div>
+      <div class="param">
+        <label>动作帧号</label>
+        <input type="number" id="frame" value="30" min="1" max="4000">
+        <div class="note">从动作里取第几帧作为雕像姿势</div>
+      </div>
+      <div class="fmt-row">
+        <span class="flabel">输出格式（至少选一）</span>
+        <label class="pill-check"><input type="checkbox" id="fmtLitematic" checked><span>.litematic 投影</span></label>
+        <label class="pill-check"><input type="checkbox" id="fmtSchem" checked><span>.schem 创世神</span></label>
+      </div>
+    </div>
+  </div>
+
+  <!-- 转换按钮 -->
+  <button class="btn-run" id="btnRun">开始转换 ⛏</button>
+
+  <!-- 结果卡片（完成后出现） -->
+  <div class="card" id="resultArea" style="margin-top:12px;">
+    <div class="result-hero" id="resultHero">
+      <span class="big-icon" id="resultIcon">✅</span>
+      <div style="flex:1;min-width:0;">
+        <h3 id="resultTitle">转换完成！</h3>
+        <p id="resultDesc">文件已保存到 exports 文件夹</p>
+      </div>
+      <button class="btn-ghost" id="btnOpenHero">📂 打开文件夹</button>
+    </div>
+    <div class="err-detail" id="errDetail" style="display:none;"></div>
+    <div class="file-cards" id="fileCards"></div>
+  </div>
+
+  <!-- 日志（可折叠） -->
+  <div class="card log-panel" id="logPanel">
+    <div class="log-head" id="logHead">
+      <h2>运行日志</h2>
+      <span class="spacer"></span>
+      <span class="chev">▼</span>
+    </div>
+    <div id="log"></div>
+  </div>
+
+<script>
+(function () {
+  'use strict';
+  var api = window.pywebview ? window.pywebview.api : null;
+  var pmx = '', vmd = '';
+  var prevStatus = 'idle';
+  var lastErr = '';
+  var $ = function (id) { return document.getElementById(id); };
+
+  function waitApi(cb) {
+    if (window.pywebview && window.pywebview.api) { api = window.pywebview.api; cb(); }
+    else { setTimeout(function () { waitApi(cb); }, 120); }
+  }
+
+  /* ---------- 徽章 ---------- */
+  var BADGE_TEXT = { idle: '待机', running: '转换中…', done: '完成', failed: '失败' };
+  function setBadge(status) {
+    var b = $('badge');
+    b.className = 'badge ' + (status === 'idle' ? '' : status);
+    $('badgeText').textContent = BADGE_TEXT[status] || status;
+    $('btnRun').disabled = (status === 'running');
+  }
+
+  /* ---------- 日志 ---------- */
+  function appendLog(lines) {
+    if (!lines || !lines.length) return;
+    var el = $('log');
+    var frag = document.createDocumentFragment();
+    lines.forEach(function (line) {
+      var span = document.createElement('div');
+      var isErr = line.indexOf('[错误]') === 0 || line.indexOf('[FATAL]') === 0;
+      if (line.indexOf('[GUI]') === 0 || line.indexOf('[完成]') === 0) span.className = 'ok';
+      else if (isErr) span.className = 'err';
+      span.textContent = line;
+      frag.appendChild(span);
+      if (isErr) lastErr = line;
+    });
+    el.appendChild(frag);
+    while (el.childNodes.length > 400) el.removeChild(el.firstChild);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  /* ---------- 结果卡片 ---------- */
+  function showResult(status) {
+    var area = $('resultArea'), hero = $('resultHero');
+    $('fileCards').innerHTML = '';
+    $('errDetail').style.display = 'none';
+    if (status === 'done') {
+      area.classList.add('show');
+      hero.className = 'result-hero pop';
+      $('resultIcon').textContent = '✅';
+      $('resultTitle').textContent = '转换完成！';
+      $('resultDesc').textContent = '文件已保存到 exports 文件夹，用投影/创世神粘贴进世界即可';
+      // 尽力从日志里提取导出的文件路径生成结果卡片（拿不到大小就不显示，不编造）
+      var seen = {};
+      var logs = $('log').children;
+      for (var i = 0; i < logs.length; i++) {
+        var m = logs[i].textContent.match(/[^\s"']+\.litematic|[^\s"']+\.schem/gi);
+        if (m) m.forEach(function (p) {
+          var key = p.toLowerCase();
+          if (!seen[key]) {
+            seen[key] = true;
+            var card = document.createElement('div');
+            card.className = 'file-card';
+            var ext = p.slice(p.lastIndexOf('.') + 1).toLowerCase();
+            card.innerHTML = '<span class="ficon">📦</span><span class="fname"></span><span class="ftag"></span>';
+            card.querySelector('.fname').textContent = p.split(/[\\/]/).pop();
+            card.querySelector('.ftag').textContent = ext === 'schem' ? '创世神' : '投影';
+            $('fileCards').appendChild(card);
+          }
+        });
+      }
+    } else if (status === 'failed') {
+      area.classList.add('show');
+      hero.className = 'result-hero failed pop';
+      $('resultIcon').textContent = '❌';
+      $('resultTitle').textContent = '转换失败';
+      $('resultDesc').textContent = '可展开下方日志查看详细过程';
+      if (lastErr) {
+        var d = $('errDetail');
+        d.textContent = lastErr;
+        d.style.display = 'block';
+      }
+    } else {
+      area.classList.remove('show');
+    }
+  }
+
+  /* ---------- 文件选择 ---------- */
+  function setPmx(p) {
+    pmx = p || '';
+    $('pmxPath').style.display = pmx ? 'block' : 'none';
+    if (pmx) $('pmxPath').textContent = pmx;
+    $('dropPmx').classList.toggle('has-file', !!pmx);
+    $('btnClearPmx').style.display = pmx ? 'block' : 'none';
+  }
+  function setVmd(p) {
+    vmd = p || '';
+    $('vmdPath').style.display = vmd ? 'block' : 'none';
+    if (vmd) $('vmdPath').textContent = vmd;
+    $('dropVmd').classList.toggle('has-file', !!vmd);
+    $('btnClearVmd').style.display = vmd ? 'block' : 'none';
+  }
+
+  $('dropPmx').addEventListener('click', function () {
+    waitApi(function () { api.pick_pmx().then(function (r) { if (r) setPmx(r); }); });
+  });
+  $('dropVmd').addEventListener('click', function () {
+    waitApi(function () { api.pick_vmd().then(function (r) { if (r) setVmd(r); }); });
+  });
+  $('btnClearPmx').addEventListener('click', function (e) { e.stopPropagation(); setPmx(''); });
+  $('btnClearVmd').addEventListener('click', function (e) { e.stopPropagation(); setVmd(''); });
+
+  /* ---------- 拖放（尽力拿路径；拿不到就提示用按钮） ---------- */
+  function dragFile(f) {
+    var p = f.path || f.pywebviewFullPath || '';
+    if (!p) { appendLog(['[GUI] 拖放拿不到文件路径，请点击卡片用对话框选择']); return; }
+    var name = (f.name || '').toLowerCase();
+    if (name.slice(-4) === '.pmx') setPmx(p);
+    else if (name.slice(-4) === '.vmd') setVmd(p);
+    else appendLog(['[GUI] 已忽略非 PMX/VMD 文件：' + f.name]);
+  }
+  ['dragover', 'dragenter'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) { e.preventDefault(); }, false);
+  });
+  document.addEventListener('drop', function (e) {
+    e.preventDefault();
+    var files = e.dataTransfer && e.dataTransfer.files;
+    if (files) for (var i = 0; i < files.length; i++) dragFile(files[i]);
+  }, false);
+
+  /* ---------- 高度滑块 ---------- */
+  function syncHeight() { $('heightVal').textContent = $('height').value + ' 格'; }
+  $('height').addEventListener('input', syncHeight);
+  document.querySelectorAll('.presets button').forEach(function (b) {
+    b.addEventListener('click', function () { $('height').value = b.dataset.h; syncHeight(); });
+  });
+  syncHeight();
+
+  /* ---------- 开始转换 ---------- */
+  $('btnRun').addEventListener('click', function () {
+    var formats = [];
+    if ($('fmtLitematic').checked) formats.push('litematic');
+    if ($('fmtSchem').checked) formats.push('schem');
+    if (!formats.length) { appendLog(['[错误] 至少选择一种输出格式']); return; }
+    if (!pmx) { appendLog(['[错误] 请先选择 PMX 模型']); return; }
+    waitApi(function () {
+      api.start_job(pmx, vmd, $('frame').value, $('height').value, formats.join(','))
+        .then(function (r) { if (r && !r.ok) appendLog([r.msg]); });
+    });
+  });
+
+  /* ---------- 打开成品文件夹 ---------- */
+  $('btnOpenHero').addEventListener('click', openExports);
+  function openExports() { waitApi(function () { api.open_exports(); }); }
+
+  /* ---------- 日志折叠 ---------- */
+  $('logHead').addEventListener('click', function () { $('logPanel').classList.toggle('open'); });
+
+  /* ---------- 轮询 ---------- */
+  function poll() {
+    if (!api) return;
+    api.poll().then(function (r) {
+      setBadge(r.status);
+      appendLog(r.new);
+      if (r.status === 'running' && prevStatus !== 'running') {
+        $('logPanel').classList.add('open');      // 开跑自动展开日志
+        $('resultArea').classList.remove('show');
+        lastErr = '';
+      }
+      if ((r.status === 'done' || r.status === 'failed') && prevStatus !== r.status) {
+        showResult(r.status);
+      }
+      prevStatus = r.status;
+    }).catch(function () {});
+  }
+  setInterval(poll, 600);
+  waitApi(function () { appendLog(['[GUI] 界面就绪，选择 PMX 模型后点「开始转换」']); });
+})();
+</script>
+</body>
+</html>

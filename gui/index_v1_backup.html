@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MMD to MC Build</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --line: #d3d1c7;
+    --text: #2c2c2a; --sub: #6b6a64;
+    --accent: #185fa5; --accent-bg: #e6f1fb;
+    --ok: #3b6d11; --err: #a32d2d; --warn: #854f0b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text);
+    font-size: 14px; line-height: 1.6; padding: 20px 24px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+  h1 { font-size: 17px; font-weight: 500; margin-bottom: 2px; }
+  .sub { color: var(--sub); font-size: 12px; margin-bottom: 16px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 16px 18px; margin-bottom: 14px;
+  }
+  .row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .row:last-child { margin-bottom: 0; }
+  label { font-size: 13px; color: var(--sub); min-width: 88px; }
+  .path {
+    flex: 1; min-width: 200px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 10px; font-size: 13px; overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; min-height: 34px;
+  }
+  .path.empty { color: var(--sub); }
+  button {
+    font-family: inherit; font-size: 13px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 8px; padding: 7px 14px; transition: background .15s;
+  }
+  button:hover { background: var(--accent-bg); }
+  button.primary {
+    background: var(--accent); border-color: var(--accent); color: #fff;
+    font-size: 14px; padding: 10px 26px;
+  }
+  button.primary:hover { background: #0c447c; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  input[type="number"] {
+    font-family: inherit; font-size: 13px; width: 90px;
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 10px; background: var(--card); color: var(--text);
+  }
+  .check { display: flex; align-items: center; gap: 5px; font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent); }
+  #log {
+    background: #1e1e1c; color: #d6d3c8; border-radius: 10px;
+    font-family: Consolas, monospace; font-size: 12px;
+    height: 280px; overflow-y: auto; padding: 12px 14px;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  #log .ok { color: #97c459; }
+  #log .err { color: #f09595; }
+  .statusbar { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .badge {
+    display: inline-block; padding: 3px 12px; border-radius: 99px;
+    font-size: 12px; background: var(--bg); border: 1px solid var(--line); color: var(--sub);
+  }
+  .badge.running { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
+  .badge.done { background: #eaf3de; color: var(--ok); border-color: var(--ok); }
+  .badge.failed { background: #fcebeb; color: var(--err); border-color: var(--err); }
+  .spacer { flex: 1; }
+</style>
+</head>
+<body>
+  <h1>MMD to MC Build</h1>
+  <div class="sub">PMX 模型 + VMD 动作 → Minecraft 建筑（本地转换，文件不上传）</div>
+
+  <div class="card">
+    <div class="row">
+      <label>PMX 模型</label>
+      <div class="path empty" id="pmxPath">未选择</div>
+      <button id="btnPmx">选择文件</button>
+    </div>
+    <div class="row">
+      <label>VMD 动作（可选）</label>
+      <div class="path empty" id="vmdPath">未选择</div>
+      <button id="btnVmd">选择文件</button>
+      <button id="btnClearVmd" title="清除">✕</button>
+    </div>
+    <div class="row">
+      <label>动作帧号</label>
+      <input type="number" id="frame" value="30" min="1" max="4000">
+      <span class="sub">从动作里取第几帧作为雕像姿势</span>
+    </div>
+    <div class="row">
+      <label>目标高度</label>
+      <input type="number" id="height" value="380" min="8" max="384">
+      <span class="sub">格数（世界高度上限 384）</span>
+    </div>
+    <div class="row">
+      <label>输出格式</label>
+      <label class="check"><input type="checkbox" id="fmtLitematic" checked>.litematic（投影）</label>
+      <label class="check"><input type="checkbox" id="fmtSchem" checked>.schem（创世神）</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="primary" id="btnRun">开始转换</button>
+      <span class="badge" id="badge">待机</span>
+      <span class="spacer"></span>
+      <button id="btnOpen">打开成品文件夹</button>
+    </div>
+    <div id="log">就绪。选择 PMX 模型后点「开始转换」。</div>
+  </div>
+
+<script>
+(function () {
+  'use strict';
+  var api = window.pywebview ? window.pywebview.api : null;
+  var pmx = '', vmd = '';
+  var $ = function (id) { return document.getElementById(id); };
+
+  function waitApi(cb) {
+    if (window.pywebview && window.pywebview.api) { api = window.pywebview.api; cb(); }
+    else { setTimeout(function () { waitApi(cb); }, 120); }
+  }
+
+  function setPath(el, p) {
+    el.textContent = p || '未选择';
+    el.classList.toggle('empty', !p);
+  }
+
+  function setBadge(status) {
+    var b = $('badge');
+    b.className = 'badge ' + (status === 'running' ? 'running' : status === 'done' ? 'done' : status === 'failed' ? 'failed' : '');
+    b.textContent = status === 'running' ? '转换中…' : status === 'done' ? '完成' : status === 'failed' ? '失败' : '待机';
+    $('btnRun').disabled = (status === 'running');
+  }
+
+  function appendLog(lines) {
+    if (!lines || !lines.length) return;
+    var el = $('log');
+    var frag = document.createDocumentFragment();
+    lines.forEach(function (line) {
+      var span = document.createElement('div');
+      if (line.indexOf('[GUI]') === 0 || line.indexOf('[完成]') === 0) span.className = 'ok';
+      else if (line.indexOf('[错误]') === 0 || line.indexOf('[FATAL]') === 0) span.className = 'err';
+      span.textContent = line;
+      frag.appendChild(span);
+    });
+    el.appendChild(frag);
+    while (el.childNodes.length > 400) el.removeChild(el.firstChild);
+    el.scrollTop = el.scrollHeight;
+  }
+
+  $('btnPmx').addEventListener('click', function () {
+    waitApi(function () {
+      api.pick_pmx().then(function (r) {
+        if (r) { pmx = r; setPath($('pmxPath'), pmx); }
+      });
+    });
+  });
+  $('btnVmd').addEventListener('click', function () {
+    waitApi(function () {
+      api.pick_vmd().then(function (r) {
+        if (r) { vmd = r; setPath($('vmdPath'), vmd); }
+      });
+    });
+  });
+  $('btnClearVmd').addEventListener('click', function () {
+    vmd = ''; setPath($('vmdPath'), '');
+  });
+
+  $('btnRun').addEventListener('click', function () {
+    var formats = [];
+    if ($('fmtLitematic').checked) formats.push('litematic');
+    if ($('fmtSchem').checked) formats.push('schem');
+    if (!formats.length) { appendLog(['[错误] 至少选择一种输出格式']); return; }
+    waitApi(function () {
+      api.start_job(pmx, vmd, $('frame').value, $('height').value, formats.join(','))
+        .then(function (r) { if (!r.ok) appendLog([r.msg]); });
+    });
+  });
+
+  $('btnOpen').addEventListener('click', function () {
+    waitApi(function () { api.open_exports(); });
+  });
+
+  function poll() {
+    if (api) {
+      api.poll().then(function (r) {
+        setBadge(r.status);
+        appendLog(r.new);
+      }).catch(function () {});
+    }
+  }
+  setInterval(poll, 600);
+  waitApi(function () { appendLog(['[GUI] 界面就绪']); });
+})();
+</script>
+</body>
+</html>
