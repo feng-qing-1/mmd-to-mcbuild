@@ -21,7 +21,7 @@ python pmxvmd2litematic.py 知更鸟.pmx 动作.vmd 30 380
 ```
 
 - **姿势自动化**：导入 VMD 动作文件，自动逐帧结算骨骼与物理，选定帧固化姿势——替代 PmxEditor 手动摆姿势
-- **大尺寸高保真**：最高支持约 380 格（MC 世界高度上限内），十万级方块，颜色自动匹配原版方块
+- **大尺寸高保真**：目标高度 8–4064 格自由设定（游戏默认世界限 384 格，超限需配合自定义维度数据包；380 格已实测），十万级方块，颜色自动匹配原版方块
 - **材质问题闭环**：自动重建贴图引用、剔除 spa/sph 加算发光层、烘焙材质级透明度
 - **本地隐私**：模型文件不经过任何第三方服务器
 
@@ -80,7 +80,7 @@ python pmxvmd2litematic.py <PMX路径> [VMD路径] [帧号] [目标高度格数]
 
 ## 版权与许可
 
-- **本项目自身代码采用 PolyForm Strict 1.0.0 协议**（源码可见，非开源）：允许个人学习、研究与娱乐等**非商业用途**；**禁止商用、禁止销售、禁止二次分发**。全文见 [LICENSE_MMD2MC.txt](LICENSE_MMD2MC.txt)
+- **本项目自身代码采用 PolyForm Noncommercial 1.0.0 协议**（源码可见，非开源）：允许个人学习、研究、娱乐等**非商业用途**的使用、**修改与再分发**（分发时须附带本协议与署名）；**禁止任何商业用途**。全文见 [LICENSE_MMD2MC.txt](LICENSE_MMD2MC.txt)
 - 本项目基于 **[ObjToSchematic](https://github.com/LucasDower/ObjToSchematic)**（作者 [LucasDower](https://github.com/LucasDower)）二次开发，体素化引擎、颜色匹配与导出器均来自该项目，遵循 **BSD-3-Clause** 协议；原许可证全文见 [LICENSE](LICENSE)——引擎部分的权利义务以 BSD-3 为准，不受上述限制影响
 - MMD 解析依赖 **[mmd_tools](https://github.com/MMD-Blender/blender_mmd_tools)**（GPL-3.0）；免安装包分发的 Blender 便携版遵循 GPL，Node.js/three.js 为 MIT——各组件声明见发布包内 `THIRD_PARTY_NOTICES.txt`
 - **开发协作**：本项目由 [WorkBuddy](https://www.workbuddy.cn) AI 助手全程协作开发（调研、架构、编码、调试与文档），人类开发者负责需求决策与实机验收

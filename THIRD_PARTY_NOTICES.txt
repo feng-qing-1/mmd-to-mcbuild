@@ -1,0 +1,51 @@
+═══════════════════════════════════════════════════
+ THIRD PARTY NOTICES — 第三方组件声明
+═══════════════════════════════════════════════════
+本程序（MMD to MC Build）在开发与运行中使用了以下开源组件。
+各组件的版权归其原作者所有，本程序按其许可证条款分发。
+完整的许可证文本可在本程序的开源仓库中查阅，或随各组件附带的
+LICENSE 文件（如有）查阅。
+
+────────────────────────────────────────
+1. ObjToSchematic（体素化引擎，本程序的核心引擎之一）
+   版权所有 (c) LucasDower
+   许可证：BSD-3-Clause
+   许可证文本：本仓库 LICENSE 文件
+   原项目：https://github.com/LucasDower/ObjToSchematic
+   本程序在其基础上进行了修改（帧号处理、双格式导出、
+   数据版本升级、姿势烘焙等），修改内容同样以 BSD-3 提供。
+
+2. Blender（3D 建模软件，无头模式运行）
+   版权所有 (c) Blender Foundation
+   许可证：GNU General Public License v2.0 或更高版本
+   完整许可证文本：https://www.blender.org/about/license/
+   （随包分发的 Blender 便携版内亦含其版权文件 copyright.txt）
+
+3. mmd_tools（Blender 扩展，PMX/VMD 格式解析）
+   版权所有 mmd_tools 开发者（UuuNyaa 等）
+   许可证：GNU General Public License v3.0 或更高版本
+   许可证文本：runtime/blender_home/extensions/blender_org/mmd_tools/LICENSE
+   原项目：https://github.com/MMD-Blender/blender_mmd_tools
+
+4. three.js 及 MMD 组件链（3D 实时预览）
+   包括 three.js r145、MMDLoader、MMDAnimationHelper、
+   MMDToonShader、CCDIKSolver、MMDPhysics、ammo.wasm 等
+   版权所有 (c) 2010-2024 three.js authors、takahirox 等
+   许可证：MIT
+   完整许可证文本：https://github.com/mrdoob/three.js/blob/dev/LICENSE
+
+5. Node.js（JavaScript 运行时，随包便携版）
+   版权所有 Node.js 贡献者
+   许可证：MIT（详见 https://nodejs.org/en/about/previous-releases）
+
+────────────────────────────────────────
+关于本项目自身的许可证
+────────────────────────────────────────
+本程序对上述组件的集成与修改代码，采用 PolyForm Noncommercial
+1.0.0 许可证发布：允许个人学习、研究、娱乐等非商业用途的使用、
+修改与再分发（分发时须附带本协议与署名）；禁止任何商业用途。
+许可证全文见本仓库 LICENSE_MMD2MC.txt。
+仓库：https://github.com/feng-qing-1/mmd-to-mcbuild
+
+本程序不附带任何 MMD 模型、贴图或动作文件；
+.pmx / .vmd 文件的版权归其各自作者所有。

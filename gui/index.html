@@ -685,7 +685,12 @@
   document.addEventListener('input', function (e) {
     if (e.target && e.target.type === 'range') paintRange(e.target);
   });
-  function syncHeight() { $('heightVal').textContent = $('height').value + ' 格'; paintRange($('height')); }
+  function syncHeight() {
+    var h = +$('height').value;
+    $('heightVal').textContent = h + ' 格';
+    $('heightHint').textContent = h > 384 ? '⚠ 超过 384 格需配合自定义维度数据包（数据包维度上限 4064）' : '';
+    paintRange($('height'));
+  }
   $('height').addEventListener('input', syncHeight);
   document.querySelectorAll('.presets button').forEach(function (b) {
     b.addEventListener('click', function () { $('height').value = b.dataset.h; syncHeight(); });

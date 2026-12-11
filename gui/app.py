@@ -297,7 +297,7 @@ class Api:
                     frame, height, os.path.basename(vmd) if vmd else 'none'))
         except OSError:
             pass
-        height = min(384, max(8, int(height or 380)))
+        height = min(4064, max(8, int(height or 380)))
         if formats not in ('litematic', 'schem', 'litematic,schem'):
             formats = 'litematic,schem'
 
