@@ -74,6 +74,14 @@
     border: 1px solid var(--line); backdrop-filter: var(--glass-blur);
   }
   .badge .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  /* [2026-12-12] 转换进度：已用时 + 当前阶段。大尺寸要跑几分钟，
+     没有会动的数字用户会以为卡死。等宽数字避免秒数跳动时布局抖动。 */
+  .job-hint {
+    display: none; margin-left: 10px; font-size: 12.5px;
+    color: var(--sub); font-variant-numeric: tabular-nums;
+  }
+  .job-hint.on { display: inline-flex; align-items: center; gap: 6px; }
+  .job-hint b { color: var(--accent); font-weight: 600; }
   .badge.running { background: var(--accent-bg); color: var(--accent); border-color: var(--accent-border); }
   .badge.running .dot { background: var(--accent); box-shadow: 0 0 8px rgba(62,207,142,.8); animation: pulse 1.2s ease-in-out infinite; }
   .badge.done { background: var(--accent-bg); color: var(--accent); border-color: var(--accent-border); }
@@ -360,6 +368,7 @@
     </h1>
     <span class="spacer"></span>
     <span class="badge" id="badge"><span class="dot"></span><span id="badgeText">待机</span></span>
+    <span class="job-hint" id="jobHint"></span>
   </header>
   <div class="sub">把 MMD 模型变成 Minecraft 方块建筑 · 本地转换，文件不上传</div>
 
@@ -396,14 +405,14 @@
     <div class="params">
       <div class="param">
         <label>目标高度 <b id="heightVal">380 格</b></label>
-        <input type="range" id="height" min="8" max="4064" value="380" step="1">
+        <input type="range" id="height" min="8" max="1024" value="380" step="1">
         <div class="presets">
           <button data-h="64">64 · 摆件</button>
           <button data-h="128">128 · 中型</button>
           <button data-h="256">256 · 大型</button>
           <button data-h="380">380 · 撑满</button>
-          <button data-h="1024">1024 · 超限</button>
-          <button data-h="4064">4064 · 极限</button>
+          <button data-h="512">512 · 大场景</button>
+          <button data-h="1024">1024 · 上限</button>
         </div>
         <div class="hint" id="heightHint"></div>
       </div>
@@ -450,6 +459,13 @@
         </div>
       </div>
       <div id="zoomOverlay"><img id="zoomImg" alt=""><div class="zoom-hint">滚轮缩放 · 放大后拖动平移 · 点击空白或按 Esc 关闭</div></div>
+      <!-- [2026-12-12] 色彩增强独立开关：勾选走定版三件套（SAT 1.6 / 发材质托底 0.32 / 抖动 12），
+           取消则完全原色输出（SAT 1.0 / 抖动 32）。 -->
+      <div class="fmt-row">
+        <span class="flabel">色彩</span>
+        <label class="pill-check"><input type="checkbox" id="colorEnhance" checked><span>色彩增强</span></label>
+        <span class="flabel" id="colorHint">提亮淡色、减少杂色（推荐）</span>
+      </div>
       <div class="fmt-row">
         <span class="flabel">输出格式（至少选一）</span>
         <label class="pill-check"><input type="checkbox" id="fmtLitematic" checked><span>.litematic 投影</span></label>
@@ -688,7 +704,9 @@
   function syncHeight() {
     var h = +$('height').value;
     $('heightVal').textContent = h + ' 格';
-    $('heightHint').textContent = h > 384 ? '⚠ 超过 384 格需配合自定义维度数据包（数据包维度上限 4064）' : '';
+    $('heightHint').textContent = h > 384
+      ? '⚠ 超过 384 格需配合自定义维度数据包（上限 1024 格；512 格以上转换明显变慢、文件较大）'
+      : '';
     paintRange($('height'));
   }
   $('height').addEventListener('input', syncHeight);
@@ -696,6 +714,15 @@
     b.addEventListener('click', function () { $('height').value = b.dataset.h; syncHeight(); });
   });
   syncHeight();
+
+  /* ---------- 色彩增强开关 ---------- */
+  function syncColourHint() {
+    $('colorHint').textContent = $('colorEnhance').checked
+      ? '提亮淡色、减少杂色（推荐）'
+      : '原色输出：淡蓝紫可能会发白';
+  }
+  $('colorEnhance').addEventListener('change', syncColourHint);
+  syncColourHint();
 
   /* ---------- 开始转换 ---------- */
   $('btnRun').addEventListener('click', function () {
@@ -709,10 +736,34 @@
     // 会覆盖缩略图选的帧（实测：选 500 帧被播放中的预览覆盖成 100+ 帧）。
     var useFrame = Math.max(1, Math.round(+$('frame').value || 1));
     $('frame').value = useFrame;
-    appendLog(['[转换] 使用第 ' + useFrame + ' 帧的姿势']);
+    // [2026-12-12] 色彩增强：前端只传开/关，定版参数在管线 COLOUR_ENHANCE_ENV 里
+    var colour = $('colorEnhance').checked ? 'enhance' : 'original';
+    appendLog(['[转换] 使用第 ' + useFrame + ' 帧的姿势 · 色彩' + (colour === 'enhance' ? '增强' : '原色')]);
+    function doStart() {
+      waitApi(function () {
+        api.start_job(pmx, vmd, useFrame, $('height').value, formats.join(','), colour)
+          .then(function (r) { if (r && !r.ok) appendLog([r.msg]); });
+      });
+    }
+    // [2026-12-12] 内存前置检查（A）：小内存机器拉到 1024，会跑到一半 Node 堆溢出，
+    // 日志只说"阶段失败"，用户不知道原因。这里先算「可用内存 vs 本档预计峰值」，
+    // 风险高就让人自己决定要不要继续。取不到内存信息（level=ok）就照常开跑。
+    var _h = Math.max(1, Math.round(+$('height').value || 380));
+    var _fmt = formats.join(',');
     waitApi(function () {
-      api.start_job(pmx, vmd, useFrame, $('height').value, formats.join(','))
-        .then(function (r) { if (r && !r.ok) appendLog([r.msg]); });
+      if (!api.check_memory) { doStart(); return; }
+      api.check_memory(_h, _fmt).then(function (m) {
+        if (!m || m.level === 'ok') { doStart(); return; }
+        var tail = '可用内存 ' + m.avail.toFixed(1) + ' GB / 本档预计峰值 ' + m.est.toFixed(1) + ' GB';
+        var tip = (m.level === 'risk')
+          ? '内存很可能不够，跑到一半会失败。\n\n建议：高度降到 512 以下，或只勾选 litematic（schem 更吃内存）。'
+          : '内存偏紧，可能明显变慢或失败。\n\n建议：只勾选 litematic，或把高度降一点。';
+        var go = true;
+        try { go = window.confirm('【' + tail + '】\n\n' + tip + '\n\n仍要继续吗？'); }
+        catch (e) { go = true; }   // 弹窗不可用时不要卡住流程
+        if (go) { appendLog(['[内存] ⚠ ' + tail + '，按你的选择继续']); doStart(); }
+        else { appendLog(['[内存] 已取消：' + tail]); }
+      }).catch(function () { doStart(); });
     });
   });
 
@@ -1104,6 +1155,20 @@
     api.poll().then(function (r) {
       setBadge(r.status);
       appendLog(r.new);
+      // [2026-12-12] 转换进度：一个一直在走的计时器 + 当前阶段。
+      // 1024 格要 4~6 分钟，只给滚动日志用户会以为卡死。
+      if (r.status === 'running') {
+        var sec = Math.max(0, r.elapsed || 0);
+        var mm = Math.floor(sec / 60), ss = sec % 60;
+        var txt = '已用时 <b>' + (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss + '</b>'
+                + ' · ' + (r.stage || '准备中');
+        if (sec >= 150) { txt += ' · 大尺寸请勿关闭窗口'; }
+        var jh = $('jobHint');
+        jh.innerHTML = txt;
+        jh.classList.add('on');
+      } else {
+        $('jobHint').classList.remove('on');
+      }
       if (r.preview && r.preview !== prevPreview) {
         prevPreview = r.preview;
         syncPreview(r.preview);

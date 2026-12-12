@@ -1,8 +1,8 @@
 {
-  "name": "objtoschematic",
+  "name": "mmd-to-mcbuild",
   "private": true,
-  "version": "0.0.0",
-  "description": "A tool to convert 3D models into Minecraft formats such as .schematic, .litematic, .schem and .nbt",
+  "version": "1.2.0",
+  "description": "把 MMD（PMX + VMD）转换成 Minecraft 建筑投影（.litematic / .schem）",
   "main": "./dist/src/main.js",
   "engines": {
     "node": ">=16.8.0"
@@ -19,14 +19,17 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LucasDower/ObjToSchematic.git"
+    "url": "git+https://github.com/feng-qing-1/mmd-to-mcbuild.git"
   },
-  "author": "Lucas Dower",
-  "license": "BSD-3-Clause",
+  "author": "feng-qing-1 (MMD to MC Build)",
+  "contributors": [
+    "Lucas Dower <https://github.com/LucasDower>（ObjToSchematic 引擎）"
+  ],
+  "license": "SEE LICENSE IN LICENSE_MMD2MC.txt",
   "bugs": {
-    "url": "https://github.com/LucasDower/ObjToSchematic/issues"
+    "url": "https://github.com/feng-qing-1/mmd-to-mcbuild/issues"
   },
-  "homepage": "https://github.com/LucasDower/ObjToSchematic#readme",
+  "homepage": "https://github.com/feng-qing-1/mmd-to-mcbuild#readme",
   "devDependencies": {
     "@types/adm-zip": "^0.5.0",
     "@types/jest": "^27.4.1",

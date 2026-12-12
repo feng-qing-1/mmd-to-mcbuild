@@ -109,7 +109,14 @@ export class AtlasPalette {
             return blockChoice;
         }
 
-        ASSERT(false, 'Unreachable, always at least one possible block');
+        /* [2026-12-12] mmd-to-mcbuild：原版 ASSERT 不带任何上下文，出了问题只能盲猜。
+           这里把颜色/面可见性/误差权重/候选数量一并抛出，便于定位是颜色非法还是集合为空。 */
+        ASSERT(
+            false,
+            `Unreachable, always at least one possible block | colour=${JSON.stringify(colour)} `
+            + `faceVisibility=${faceVisibility} errorWeight=${errorWeight} `
+            + `collectionSize=${blockCollection.blocks.size}`,
+        );
     }
 
     public static getContextualFaceAverage(block: TAtlasBlock, faceVisibility: EFaceVisibility) {

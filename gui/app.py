@@ -7,11 +7,21 @@ pywebview 原生窗口 + 纯 HTML 单文件界面 + 复用现有转换管线。
 import os
 import sys
 import base64
+import hashlib
+import shutil
 import struct
+import tempfile
 import threading
 import time
 import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+# [2026-12-12] WebView2 渲染进程沙箱在本机会创建失败（安全软件拦截低完整性子进程），
+# 症状：窗口出来了但整片空白，日志报 "Main window failed to start"。
+# 实测关闭渲染/GPU 沙箱后 renderer 正常创建、页面完整加载。
+# 本程序只加载本地自建页面，不渲染外部内容；setdefault 保证外部自设参数优先。
+os.environ.setdefault('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', '--no-sandbox --disable-gpu-sandbox')
+
 import webview
 
 # [M4 打包] 两种运行模式：
@@ -28,8 +38,100 @@ else:
     REPO_DIR = os.path.dirname(GUI_DIR)                    # ObjToSchematic\
     ROOT_DIR = os.path.dirname(REPO_DIR)                   # mmdmc\
 EXPORT_DIR = os.path.join(ROOT_DIR, 'exports')
-PREVIEW_DIR = os.path.join(REPO_DIR if not getattr(sys, 'frozen', False) else ROOT_DIR,
-                           'exports', '_preview_cache')
+
+
+def _cache_root():
+    """[2026-12-12] 缓存根目录：挪到系统本地应用数据，不再落进 exports/。
+    exports/ 是「成品输出目录」，用户打开只该看到 .litematic/.schem；
+    VMD 精简副本、预览帧 PNG 这些都是内部缓存，属于可随时重生成的东西。"""
+    base = (os.environ.get('LOCALAPPDATA')
+            or os.environ.get('TEMP')
+            or tempfile.gettempdir())
+    root = os.path.join(base, 'MMD2MC', 'cache')
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError:                      # 极端情况（权限/盘满）退回系统临时目录
+        root = os.path.join(tempfile.gettempdir(), 'MMD2MC_cache')
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError:
+            pass
+    return root
+
+
+CACHE_DIR = _cache_root()
+VMD_THIN_DIR = os.path.join(CACHE_DIR, 'vmd_thin')        # 3D 预览用的 VMD 精简副本
+PREVIEW_DIR = os.path.join(CACHE_DIR, 'preview')          # 动作帧预览的 PNG
+
+# [2026-12-12] 缓存不能无边无际长。上限按实测定：
+#   单份精简 VMD 约 5MB（30MB 源文件），一次预览帧约 0.6MB。
+#   留 6 份 × 5MB ≈ 30MB，正常用起来永远碰不到上限，也不会吃满 C 盘。
+CACHE_MAX_FILES = 6          # vmd_thin 最多留几份（按最近使用）
+CACHE_MAX_MB = 200           # vmd_thin 总容量硬上限（兜底，防单份超大）
+
+
+def _prune_vmd_thin():
+    """只保留最近用过的 CACHE_MAX_FILES 份精简 VMD，且总量不超 CACHE_MAX_MB。
+    都是可重生成的东西，删掉只是下次点 3D 预览多等几秒。"""
+    try:
+        entries = []
+        for name in os.listdir(VMD_THIN_DIR):
+            if not name.endswith('_thin.vmd'):
+                continue
+            p = os.path.join(VMD_THIN_DIR, name)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            entries.append((st.st_mtime, st.st_size, p))
+        entries.sort(key=lambda t: t[0], reverse=True)     # 新的在前
+        total = 0
+        for i, (_, size, p) in enumerate(entries):
+            total += size
+            if i < CACHE_MAX_FILES and total <= CACHE_MAX_MB * 1024 * 1024:
+                continue
+            for f in (p, p + '.src'):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _prune_preview():
+    """预览帧 PNG 跨会话没有复用价值（界面每次重新渲染就重写），
+    启动时整个清空，避免按模型一个个堆下去。"""
+    try:
+        if os.path.isdir(PREVIEW_DIR):
+            shutil.rmtree(PREVIEW_DIR, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _clean_legacy_caches():
+    """老版本把这两个缓存写在 exports\\_vmd_thin、exports\\_preview_cache。
+    启动时清掉遗留目录（内容全是可重生成的缓存），免得被误当成品。
+    只动这两个固定名字，且只在 exports 下存在时才动。"""
+    for name in ('_vmd_thin', '_preview_cache'):
+        p = os.path.join(EXPORT_DIR, name)
+        if os.path.isdir(p):
+            try:
+                shutil.rmtree(p)
+                print('[GUI] 已清理旧缓存目录: %s' % p, flush=True)
+            except OSError:
+                pass
+
+
+try:
+    _clean_legacy_caches()
+except Exception:
+    pass
+try:
+    _prune_preview()        # 预览帧跨会话无用，启动即清
+    _prune_vmd_thin()       # 精简 VMD 按「最近 6 份 + 200MB」两个上限收口
+except Exception:
+    pass
 sys.path.insert(0, REPO_DIR)
 
 import pmxvmd2litematic as pipeline  # noqa: E402
@@ -161,6 +263,10 @@ class Api:
         self._preview_dir = PREVIEW_DIR  # 当前预览输出目录（按模型分子目录）
         self._preview_gen = 0           # [2026-11-07] 预览代数：换模型重置时 +1，
                                         # 渲染中的旧任务完成后不得回填旧图
+        # [2026-12-12] 转换进度：512/1024 格要跑 1~5 分钟，界面原来只有滚动日志，
+        # 用户容易误判卡死而强关。这里记开始时间，poll 时算出已用时与当前阶段。
+        self._job_start = None
+        self._job_height = 0
 
     # ---- VMD 精简（供 3D 实时预览用） ----
     def thin_vmd(self, vmd_path):
@@ -173,20 +279,28 @@ class Api:
                 return {'ok': False, 'msg': 'VMD 不存在'}
             if os.path.getsize(vmd_path) < 8 * 1024 * 1024:   # 小文件直接用原版
                 return {'ok': True, 'path': vmd_path, 'thinned': False}
-            cache_dir = os.path.join(EXPORT_DIR, '_vmd_thin')
+            cache_dir = VMD_THIN_DIR
             os.makedirs(cache_dir, exist_ok=True)
             base = os.path.splitext(os.path.basename(vmd_path))[0]
-            out = os.path.join(cache_dir, base + '_thin.vmd')
+            # [2026-12-12] 不同模型目录下往往都叫「动作.vmd」，只按文件名会互相顶掉、
+            # 每次预览都重算。加一段源目录短哈希，同名不同源各占一份。
+            tag = hashlib.md5(os.path.dirname(vmd_path).encode('utf-8', 'replace')).hexdigest()[:6]
+            out = os.path.join(cache_dir, '%s_%s_thin.vmd' % (base, tag))
             stat = os.stat(vmd_path)
             marker = out + '.src'
             if os.path.exists(out) and os.path.exists(marker) \
                     and open(marker).read() == str(stat.st_mtime) + ':' + str(stat.st_size):
+                try:
+                    os.utime(out, None)      # 刷新「最近使用」时间，供 LRU 淘汰判断
+                except OSError:
+                    pass
                 return {'ok': True, 'path': out, 'thinned': True}
             ok = _thin_vmd_file(vmd_path, out)
             if not ok:
                 return {'ok': True, 'path': vmd_path, 'thinned': False}  # 精简失败就用原版
             with open(marker, 'w') as f:
                 f.write(str(stat.st_mtime) + ':' + str(stat.st_size))
+            _prune_vmd_thin()                # 生成完立刻按上限淘汰旧份，防止越堆越多
             return {'ok': True, 'path': out, 'thinned': True}
         except Exception as e:
             return {'ok': True, 'path': vmd_path, 'thinned': False, 'msg': str(e)}
@@ -277,7 +391,16 @@ class Api:
         return result[0] if result else None
 
     # ---- 任务 ----
-    def start_job(self, pmx, vmd, frame, height, formats):
+    def check_memory(self, height, formats):
+        """[2026-12-12] 转换前内存体检（A）：前端拿它决定要不要弹确认。
+        返回 {avail, est, level: ok|warn|risk}，取不到内存信息时 level 恒为 ok。"""
+        try:
+            v = pipeline.memory_verdict(height, formats)
+            return {'ok': True, 'avail': v['avail'], 'est': v['est'], 'level': v['level']}
+        except Exception as e:
+            return {'ok': False, 'avail': 0, 'est': 0, 'level': 'ok', 'msg': str(e)}
+
+    def start_job(self, pmx, vmd, frame, height, formats, colour='enhance'):
         if self._busy:
             return {'ok': False, 'msg': '已有任务在运行'}
         if not pmx or not os.path.exists(pmx):
@@ -288,16 +411,28 @@ class Api:
         self._busy = True
         self._log_lines = []
         self._log_pos = 0
+        self._job_start = __import__('time').time()
+        self._job_height = 0
         frame = max(1, int(frame or 1))
+        # [2026-12-12] 色彩增强开关：只接受 'enhance' / 'original'，脏值一律回落到 enhance
+        if colour not in ('enhance', 'original'):
+            colour = 'enhance'
         # [2026-11-01] 任务审计落盘：每次转换实际收到的参数，排查"转出来的帧不对"类问题
         try:
             with open(os.path.join(ROOT_DIR, '_job_log.txt'), 'a', encoding='utf-8') as f:
-                f.write('%s frame=%s height=%s vmd=%s\n' % (
+                f.write('%s frame=%s height=%s colour=%s vmd=%s\n' % (
                     __import__('time').strftime('%m-%d %H:%M:%S'),
-                    frame, height, os.path.basename(vmd) if vmd else 'none'))
+                    frame, height, colour, os.path.basename(vmd) if vmd else 'none'))
         except OSError:
             pass
-        height = min(4064, max(8, int(height or 380)))
+        # [2026-12-12] 高度夹取改为引用管线常量：上限这个数字已变过 4 次
+        # （380→4064→2048→1024），每处硬编码都是一次漏改的机会。
+        try:
+            _height_int = int(height or 380)   # 空/0/None 回落默认值，与旧行为一致
+        except (TypeError, ValueError):
+            _height_int = 380
+        height = min(pipeline.MAX_HEIGHT, max(pipeline.MIN_HEIGHT, _height_int))
+        self._job_height = height
         if formats not in ('litematic', 'schem', 'litematic,schem'):
             formats = 'litematic,schem'
 
@@ -310,7 +445,7 @@ class Api:
                 ok = pipeline.run_pipeline(
                     os.path.abspath(pmx),
                     os.path.abspath(vmd) if vmd else None,
-                    frame, height, formats, log=log)
+                    frame, height, formats, log=log, colour=colour)
                 self._last_ok = ok
                 self._log_lines.append('[GUI] ' + ('✅ 转换成功' if ok else '❌ 转换失败'))
             except Exception as e:
@@ -322,12 +457,35 @@ class Api:
         threading.Thread(target=work, daemon=True).start()
         return {'ok': True, 'msg': '已启动'}
 
+    # [2026-12-12] 从最新日志行里倒推当前处于哪一步。
+    # 倒序扫描：后出现的标记覆盖先出现的，所以永远拿到"最近一次"的阶段。
+    _STAGE_MARKERS = (
+        ('阶段1', '模型处理中'),
+        ('Importing', '导入模型'),
+        ('阶段2', '体素化中'),
+        ('Voxelising', '体素化中'),
+        ('Assigning', '配块中'),
+        ('Exporting', '导出中'),
+        ('Written', '写入文件'),
+    )
+
+    def _current_stage(self):
+        for line in reversed(self._log_lines[-400:]):
+            for key, name in self._STAGE_MARKERS:
+                if key in line:
+                    return name
+        return '准备中'
+
     def poll(self):
-        """前端轮询：返回新增日志 + 状态 + 预览状态"""
+        """前端轮询：返回新增日志 + 状态 + 预览状态 + 转换进度"""
         new = self._log_lines[self._log_pos:]
         self._log_pos = len(self._log_lines)
         running = self._busy
         status = 'running' if running else ('done' if self._last_ok is True else ('failed' if self._last_ok is False else 'idle'))
+        # 转换进度：已用时（秒）与当前阶段，仅运行中有意义
+        elapsed = 0
+        if running and self._job_start:
+            elapsed = int(max(0, __import__('time').time() - self._job_start))
         # 预览渲染进度：数当前模型预览目录里已出的 PNG 张数
         pcount = 0
         if self._preview_status == 'running':
@@ -336,7 +494,9 @@ class Api:
                               if n.startswith('preview_f') and n.endswith('.png')])
             except OSError:
                 pass
-        return {'new': new, 'status': status, 'preview': self._preview_status, 'previewCount': pcount}
+        return {'new': new, 'status': status, 'preview': self._preview_status, 'previewCount': pcount,
+                'elapsed': elapsed, 'stage': self._current_stage() if running else '',
+                'jobHeight': self._job_height if running else 0}
 
     def open_exports(self):
         os.makedirs(EXPORT_DIR, exist_ok=True)

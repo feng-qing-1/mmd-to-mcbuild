@@ -1,11 +1,13 @@
 import { RGBA_255 } from './colour';
 import { AppConfig } from './config';
+import { random } from './random';
 import { ASSERT } from './util/error_util';
 import { Vector3 } from './vector';
 
 export class Ditherer {
     public static ditherRandom(colour: RGBA_255, magnitude: number) {
-        const offset = (Math.random() - 0.5) * magnitude;
+        /* [2026-12-12] 确定性随机：抖动偏移每次一致，否则同参数产物无法逐字节复现 */
+        const offset = (random() - 0.5) * magnitude;
 
         colour.r += offset;
         colour.g += offset;

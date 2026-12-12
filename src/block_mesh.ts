@@ -11,6 +11,34 @@ import { Palette } from './palette';
 import { ProgressManager } from './progress';
 import { StatusHandler } from './status';
 import { ColourSpace, TOptional } from './util';
+
+/* [2026-11-20] mmd-to-mcbuild 方案①：配块前饱和度倍率，环境变量 OTS_SAT 传入（默认 1.0 = 关闭） */
+const SATURATION_FACTOR = (() => {
+    const raw = process.env.OTS_SAT;
+    if (raw && /^\d+(\.\d+)?$/.test(raw)) {
+        const f = parseFloat(raw);
+        if (f >= 1.0 && f <= 3.0) {
+            // [R10 坑] 模块级代码不能调 LOGF（循环依赖期 undefined），用 console
+            console.log(`[OTS_SAT] saturation factor = ${f}`);
+            return f;
+        }
+    }
+    return 1.0;
+})();
+
+/* [2026-11-20] mmd-to-mcbuild 方案①补充：蓝紫淡彩下限，环境变量 OTS_SAT_FLOOR（默认 0 = 关闭）。
+   治"乘法拉不动的蓝紫倾向近白"（知更鸟头发/裙内衬实测 s 中位 0.036~0.115）。 */
+const SATURATION_FLOOR = (() => {
+    const raw = process.env.OTS_SAT_FLOOR;
+    if (raw && /^\d+(\.\d+)?$/.test(raw)) {
+        const f = parseFloat(raw);
+        if (f > 0.0 && f <= 0.6) {
+            console.log(`[OTS_SAT_FLOOR] pastel saturation floor = ${f}`);
+            return f;
+        }
+    }
+    return 0.0;
+})();
 import { AppError, ASSERT } from './util/error_util';
 import { LOGF } from './util/log_util';
 import { Vector3 } from './vector';
@@ -75,7 +103,15 @@ export class BlockMesh {
      * This is where the colour accuracy bands colours together and where dithering is calculated.
      */
     private _getFinalVoxelColour(voxel: Voxel, blockMeshParams: AssignParams.Input) {
-        const voxelColour = RGBAUtil.copy(voxel.colour);
+        /* [2026-11-20] mmd-to-mcbuild 方案①：饱和度提升（环境变量 OTS_SAT，默认 1.0）。
+           在分 bin/抖动之前应用，治"高明度淡色（如知更鸟头发淡蓝）在色板空洞区塌缩成灰白"。 */
+        let voxelColour = RGBAUtil.copy(voxel.colour);
+        if (SATURATION_FACTOR !== 1.0) {
+            voxelColour = RGBAUtil.adjustSaturation(voxelColour, SATURATION_FACTOR);
+        }
+        if (SATURATION_FLOOR > 0.0) {
+            voxelColour = RGBAUtil.pastelFloor(voxelColour, SATURATION_FLOOR);
+        }
 
         const binnedColour = RGBAUtil.bin(voxelColour, blockMeshParams.resolution);
 
@@ -92,6 +128,14 @@ export class BlockMesh {
                 Ditherer.ditherOrdered(ditheredColour, voxel.position, blockMeshParams.ditheringMagnitude);
                 break;
             }
+        }
+
+        /* [2026-12-12] mmd-to-mcbuild 最后一道闸：颜色到这一步必须有限。
+           实测存在个别体素颜色为 NaN 的情况（纹理采样/体素合并的边界条件，带随机性），
+           NaN 会让 getBlock 里所有候选的误差都是 NaN，比较全部失败，直接断言崩溃。
+           兜底中灰，保证转换能跑完；数量极少，视觉上等于几个灰点。 */
+        if (!Number.isFinite(ditheredColour.r) || !Number.isFinite(ditheredColour.g) || !Number.isFinite(ditheredColour.b)) {
+            return { r: 128, g: 128, b: 128, a: 255 } as RGBA_255;
         }
 
         return ditheredColour;

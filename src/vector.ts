@@ -1,4 +1,5 @@
 import { IHashable } from './hash_map';
+import { random } from './random';
 import { ASSERT } from './util/error_util';
 import { Vector3Hash } from './util/type_util';
 
@@ -35,10 +36,11 @@ export class Vector3 implements IHashable {
     }
 
     static random() {
+        /* [2026-12-12] 改用确定性随机源，保证体素采样点每次一致（原为 Math.random） */
         return new Vector3(
-            Math.random(),
-            Math.random(),
-            Math.random(),
+            random(),
+            random(),
+            random(),
         );
     }
 

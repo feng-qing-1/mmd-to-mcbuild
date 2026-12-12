@@ -1,4 +1,5 @@
 import { AppConfig } from './config';
+import { random as detRandom } from './random';
 import { TBrand } from './util/type_util';
 
 const hsv_rgb = require('hsv-rgb');
@@ -18,7 +19,9 @@ export namespace RGBAUtil {
     }
 
     export function randomPretty(): RGBA {
-        const hue = Math.random() * 360;
+        /* [2026-12-12] 确定性随机：缺贴图材质会拿它当占位色，
+           若用 Math.random 则这类模型每次转换的产物颜色都不同。 */
+        const hue = detRandom() * 360;
         const sat = 65;
         const val = 85;
 
@@ -33,12 +36,53 @@ export namespace RGBAUtil {
     }
 
     export function random(): RGBA {
+        /* [2026-12-12] 同上：确定性随机。注意必须用别名 detRandom，
+           否则会解析到本函数自身，形成无限递归。 */
         return {
-            r: Math.random(),
-            g: Math.random(),
-            b: Math.random(),
+            r: detRandom(),
+            g: detRandom(),
+            b: detRandom(),
             a: 1.0,
         };
+    }
+
+    /* [2026-11-20] mmd-to-mcbuild：RGB→HSV（供饱和度调整用） */
+    function _rgbToHsv(r: number, g: number, b: number): [number, number, number] {
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        const d = max - min;
+        let h = 0;
+        if (d > 0) {
+            if (max === r) h = 60 * (((g - b) / d) % 6);
+            else if (max === g) h = 60 * ((b - r) / d + 2);
+            else h = 60 * ((r - g) / d + 4);
+        }
+        if (h < 0) h += 360;
+        const s = max === 0 ? 0 : d / max;
+        return [h, s, max];
+    }
+
+    /* [2026-11-20] mmd-to-mcbuild 方案①：饱和度提升——治理"高明度淡色塌缩成灰白"。
+       factor=1 不变；灰白色（s≈0）不受影响；只动 s，不动色相与明度。 */
+    export function adjustSaturation(c: RGBA, factor: number): RGBA {
+        if (factor === 1.0) {
+            return c;
+        }
+        const [h, s, v] = _rgbToHsv(c.r, c.g, c.b);
+        const rgb: number[] = hsv_rgb(h, Math.min(1.0, s * factor) * 100, v * 100);
+        return { r: rgb[0] / 255, g: rgb[1] / 255, b: rgb[2] / 255, a: c.a };
+    }
+
+    /* [2026-11-20] mmd-to-mcbuild 方案①补充：淡彩下限。
+       乘法对 s≈0.03~0.12 的"蓝紫倾向近白"像素失效（×1.6 后仍落白块）。
+       对色相在 [hueMin,hueMax]（蓝紫区）且明度足够的像素，把饱和度托底到 floor。
+       中性纯白（肤色/白裙，s≈0 且不在色相窗口）不受影响。 */
+    export function pastelFloor(c: RGBA, floor: number, hueMin = 190, hueMax = 290, valueMin = 0.6): RGBA {
+        const [h, s, v] = _rgbToHsv(c.r, c.g, c.b);
+        if (h < hueMin || h > hueMax || v < valueMin || s >= floor) {
+            return c;
+        }
+        const rgb: number[] = hsv_rgb(h, floor * 100, v * 100);
+        return { r: rgb[0] / 255, g: rgb[1] / 255, b: rgb[2] / 255, a: c.a };
     }
 
     export function toHexString(a: RGBA) {

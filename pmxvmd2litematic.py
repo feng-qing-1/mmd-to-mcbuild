@@ -12,7 +12,7 @@ pmxvmd2litematic —— M3 全链路：PMX(+VMD动作选帧) → GLB → 体素�
 
 输出：exports\\<模型名>.litematic
 """
-import os, re, sys, json, shutil, struct, zlib, subprocess, tempfile
+import os, re, sys, json, shutil, struct, zlib, subprocess, tempfile, threading, queue
 
 # ============ [M4 打包] 路径解析：兼容"源码运行"与"PyInstaller 打包"两种模式 ============
 # 打包后的目录结构（免安装压缩包）：
@@ -103,6 +103,7 @@ import bpy, os, sys, json, struct
 # [M3] 参数顺序：PMX, VMD(可空字符串), 帧号, OUT_DIR
 PMX, VMD, FRAME, OUT_DIR = sys.argv[-4], sys.argv[-3], int(sys.argv[-2]), sys.argv[-1]
 os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = os.path.abspath(OUT_DIR)   # 下面要 chdir，转绝对路径免得后续相对路径指错地方
 os.chdir(os.path.dirname(PMX))  # 相对路径贴图才能读到
 
 def _tex_has_alpha(path):
@@ -251,7 +252,9 @@ def pick_from_nodes(mat):
     pool = good or cands
     return max(pool, key=lambda im: (im.size[0]*im.size[1] if im.size else 0)) if pool else None
 
-os.makedirs('_bake_tmp', exist_ok=True)
+# [2026-12-12] 原来这里无条件 os.makedirs('_bake_tmp')。本脚本前面 chdir 到模型目录，
+# 于是每转一次就在用户的模型文件夹里留一个空 _bake_tmp（从来没触发烘焙时也是空的）。
+# 改为：只在真要烘焙时才建，且建在 OUT_DIR（临时工作区）里，模型目录一个文件都不落。
 mapping = {}
 for mat in bpy.data.materials:
     mmd = getattr(mat, 'mmd_material', None)
@@ -292,7 +295,9 @@ for mat in bpy.data.materials:
                     px[i*4+3] = px[i*4+3] * alpha
                 ni = bpy.data.images.new('bake_' + mat.name, w, h, alpha=True)
                 ni.pixels = px
-                ni.filepath_raw = os.path.join('_bake_tmp', bake_name)
+                bake_dir = os.path.join(OUT_DIR, '_bake_tmp')   # 绝对路径：临时工作区，不进模型目录
+                os.makedirs(bake_dir, exist_ok=True)
+                ni.filepath_raw = os.path.join(bake_dir, bake_name)
                 ni.file_format = 'PNG'
                 ni.save()
                 new_img = bpy.data.images.load(bpy.path.abspath(ni.filepath_raw))
@@ -745,29 +750,168 @@ def blender_stage(pmx, vmd, frame, out_dir):
         print(f"  GLB: {size/1024/1024:.2f} MB，透明材质 BLEND {blend} 个")
     return True
 
-def ots_stage(glb_path, height):
-    """阶段2：OTS headless 体素化 → litematic + schem 双格式（环境变量传参）"""
-    env = os.environ.copy()
-    env['OTS_INPUT'] = os.path.abspath(glb_path).replace('\\', '/')
-    env['OTS_HEIGHT'] = str(height)
-    # [M3] 双格式导出 + 1.21.11 原生数据版本（4671，2025-12-09 发布）
-    env['OTS_FORMATS'] = 'litematic,schem'
-    env['OTS_DATAVERSION'] = '4671'
-    r = subprocess.run(['npx', 'ts-node', '--files', './tools/run-headless.ts'],
-                       cwd=OTS_DIR, env=_with_node_path(env), capture_output=True, text=True,
-                       timeout=1200, encoding='utf-8', errors='replace', shell=True,
-                       creationflags=_SUBPROC_FLAGS)
-    out = (r.stdout or '') + (r.stderr or '')
-    tail = '\n'.join(out.splitlines()[-8:])
-    print(tail)
-    return 'Written:' in out
+# [2026-12-12] 目标高度上限 = 1024（知更鸟 641×1023×458，双格式实测都能出）。
+# 2048 曾短暂放开过，已回退：体积是 1024 的 8 倍（≈2.4e9 方块），litematic 单跑 7 分半，
+# schem 则直接撞 2GB 格式硬限制——上限的一半格式根本产不出来，对用户是假的。
+# GUI 滑块、后端夹取、CLI 校验统一用这个值。
+MAX_HEIGHT = 1024
+MIN_HEIGHT = 8
 
-def run_pipeline(pmx, vmd=None, frame=1, height=380, formats='litematic,schem', log=print, work_dir=None):
+# [2026-12-12] 色彩增强定版参数（2026-11-20 游戏内验收：知更鸟_头发专用0.32_低抖动）。
+# GUI / CLI / 打包三路共用这一份，前端只传"开/关"，具体数值不暴露给用户。
+COLOUR_ENHANCE_ENV = {
+    'OTS_SAT': '1.6',             # 配块前饱和度倍率（治高明度淡色塌灰白）
+    'OTS_MAT_FLOOR': '0.32',      # 材质级淡彩托底（治蓝紫倾向近白拉不动）
+    'OTS_MAT_FLOOR_MATCH': '发',  # 只对材质名含"发"的生效，白裙不受影响
+    'OTS_DITHER_MAG': '12',       # 抖动强度（基线 32 → 12，色块更干净）
+}
+
+
+# [2026-12-12] 环境变量分两类，不再"想起来才清"：
+#   基础设施（路径类）→ 必须继承，否则打包版找不到 Blender / Node / engine
+#   调参（影响出图结果）→ 一律剥离，只由本管线按模式注入
+# 踩过的坑：父进程残留的 OTS_SAT_FLOOR 与 MAT_FLOOR 叠加成"双重托底"。
+# 黑名单式清理永远会漏一次——新增调参变量只需往 OTS_TUNING_KEYS 加一行。
+OTS_INFRA_KEYS = ('OTS_DIR', 'OTS_ENGINE_DIR', 'OTS_BLENDER',
+                  'OTS_NODE_DIR', 'OTS_NODE_DIR_ACTIVE', 'OTS_WORK_DIR')
+
+OTS_TUNING_KEYS = (
+    'OTS_SAT', 'OTS_SAT_FLOOR', 'OTS_MAT_FLOOR', 'OTS_MAT_FLOOR_MATCH', 'OTS_DITHER_MAG',
+    'OTS_AO', 'OTS_ERROR_WEIGHT', 'OTS_MULTISAMPLE',
+    # 色彩一期（方向光）预留：实现后自动纳入剥离范围
+    'OTS_LIGHT', 'OTS_LIGHT_AMBIENT', 'OTS_LIGHT_DIR_WEIGHT', 'OTS_LIGHT_DIR',
+)
+
+# 防御：基础设施变量绝不能被误加进剥离表（加了打包版就找不到 Blender）
+assert not (set(OTS_INFRA_KEYS) & set(OTS_TUNING_KEYS)), '基础设施变量与调参剥离表重叠'
+
+
+def _prepare_ots_env(env, colour='enhance'):
+    """剥离父进程全部调参变量，再按 colour 注入定版参数。
+    返回被剥离的键名列表（供日志说明"为何结果与手工实验不同"）。
+    [2026-12-12] 环境残留会静默改变转换结果，故调参项一律不继承。
+    要做实验请改 tools/headless-config.ts（可追溯，也不会污染下一次转换）。"""
+    removed = [key for key in OTS_TUNING_KEYS if key in env]
+    for key in removed:
+        env.pop(key, None)
+    if colour == 'enhance':
+        env.update(COLOUR_ENHANCE_ENV)
+    return removed
+
+
+def _clamp_height(height):
+    """[2026-12-12] 把目标高度收进 [MIN_HEIGHT, MAX_HEIGHT]。
+    返回 (合法高度, 是否被调整过)。非数字按默认 380 处理。"""
+    try:
+        requested = int(height)
+    except (TypeError, ValueError):
+        return 380, True
+    clamped = max(MIN_HEIGHT, min(MAX_HEIGHT, requested))
+    return clamped, clamped != requested
+
+
+def _ots_resource_budget(height):
+    """[2026-12-12] 按目标高度返回 (Node 堆上限 MB, 子进程超时 秒)。
+
+    V8 默认堆约 4GB，1024 格（体积≈3e8 方块）必然溢出，需十几 GB 堆。
+    上限已回到 1024，故最高一档就是 12288 MB / 3600 秒（该档已实测跑通）。
+    返回 0 表示沿用父进程设置。
+    """
+    if height <= 640:
+        return 0, 1800
+    return 12288, 3600
+
+
+# ============ [2026-12-12] 内存预估与前置检查 ============
+# 实测（知更鸟·改 / 帧 1 / enhance，含 Blender+Node 全家桶峰值）：
+#   380 格 仅 litematic → 2.0 GB / 42 秒
+#   1024 格 仅 litematic → 4.7 GB / 76 秒
+#   1024 格 双格式      → 6.5 GB / 4 分 16 秒
+# 峰值随高度近似线性（方块总数虽按立方长，但真正进内存的只有表面附近），
+# 用 380 与 1024 两点拟合，再给 schem 乘 1.4 倍（实测比值）。
+_MEM_BASE_GB = 0.4
+_MEM_PER_HEIGHT = 0.0042
+_MEM_SCHEM_FACTOR = 1.4
+
+
+def avail_ram_gb():
+    """当前系统可用物理内存（GB）。取不到时返回 0（调用方按"未知"处理）。
+    [调试] 设 MMD2MC_AVAIL_GB=5.5 可假装只有 5.5GB 可用，用来验证内存预警弹窗
+    （32GB 机器上永远判 ok，不设这个开关就看不到 risk 分支）。"""
+    _forced = os.environ.get('MMD2MC_AVAIL_GB')
+    if _forced:
+        try:
+            return float(_forced)
+        except ValueError:
+            pass
+    try:
+        import ctypes
+
+        class _MEMSTATUS(ctypes.Structure):
+            _fields_ = [('dwLength', ctypes.c_ulong),
+                        ('dwMemoryLoad', ctypes.c_ulong),
+                        ('ullTotalPhys', ctypes.c_ulonglong),
+                        ('ullAvailPhys', ctypes.c_ulonglong),
+                        ('ullTotalPageFile', ctypes.c_ulonglong),
+                        ('ullAvailPageFile', ctypes.c_ulonglong),
+                        ('ullTotalVirtual', ctypes.c_ulonglong),
+                        ('ullAvailVirtual', ctypes.c_ulonglong),
+                        ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
+
+        st = _MEMSTATUS()
+        st.dwLength = ctypes.sizeof(_MEMSTATUS)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+        return st.ullAvailPhys / float(1 << 30)
+    except Exception:
+        return 0.0
+
+
+def estimate_peak_gb(height, formats='litematic'):
+    """按实测拟合估算本次转换的内存峰值（GB）。"""
+    try:
+        h = max(MIN_HEIGHT, int(height or 380))
+    except (TypeError, ValueError):
+        h = 380
+    gb = _MEM_BASE_GB + _MEM_PER_HEIGHT * h
+    if 'schem' in str(formats or ''):
+        gb *= _MEM_SCHEM_FACTOR
+    return round(gb, 1)
+
+
+def memory_verdict(height, formats='litematic'):
+    """内存体检：返回 {'avail','est','level','msg'}。
+    level：ok=够用 / warn=偏紧（可能变慢）/ risk=很可能中途堆溢出。
+    阈值：估计峰值 > 可用内存 75% 判 risk，> 50% 判 warn。"""
+    avail = avail_ram_gb()
+    est = estimate_peak_gb(height, formats)
+    if avail <= 0:
+        return {'avail': 0.0, 'est': est, 'level': 'ok', 'msg': ''}
+    if est > avail * 0.75:
+        level = 'risk'
+    elif est > avail * 0.5:
+        level = 'warn'
+    else:
+        level = 'ok'
+    return {'avail': round(avail, 1), 'est': est, 'level': level, 'msg': ''}
+
+
+# [2026-12-12] 已删除 ots_stage()：自 M4 起唯一的 OTS 调用点是 run_pipeline() 内联的
+# 那一处（按高度分档设置堆上限与超时）。该函数无任何调用者，却保留着旧的 1200 秒
+# 硬编码超时和不设堆上限的实现，留着只会让后来改它的人白改且不报错。
+
+def run_pipeline(pmx, vmd=None, frame=1, height=380, formats='litematic,schem', log=print, work_dir=None, colour='enhance'):
     """[M4] 可编程入口：GUI/EXE 直接调用，print 输出通过 log 回调转发。
     返回 True=成功。
     [2026-11-14] work_dir：中间文件目录（GLB/OBJ 等）。缺省时——打包模式写入程序
     exports 区，不再在用户模型旁产生 <模型>_OTS上传 文件夹（用户要求）；源码 CLI
-    模式保持旧行为（模型旁生成，便于直接查看中间产物）。"""
+    模式保持旧行为（模型旁生成，便于直接查看中间产物）。
+    [2026-12-12] colour：'enhance' 开启色彩增强（定版参数）/ 'original' 原色。
+    默认 enhance，保持与已验收成品的观感一致。
+    [2026-12-12] 高度夹取到 MIN_HEIGHT~MAX_HEIGHT（8~1024），超出即提示并截断。"""
+    height, clamped = _clamp_height(height)
+    if clamped:
+        log(f"[提示] 目标高度超出范围，已调整为 {height} 格（允许 {MIN_HEIGHT}~{MAX_HEIGHT}）")
+
     base = os.path.splitext(os.path.basename(pmx))[0]
     if work_dir:
         out_dir = os.path.join(work_dir, base + "_OTS上传")
@@ -788,7 +932,7 @@ def run_pipeline(pmx, vmd=None, frame=1, height=380, formats='litematic,schem', 
         log("[错误] GLB 未生成")
         return False
 
-    log(f"=== 阶段2：OTS 体素化（高度 {height} 格，格式 {formats}）===")
+    log(f"=== 阶段2：OTS 体素化（高度 {height} 格，格式 {formats}，色彩 {'增强' if colour == 'enhance' else '原色'}）===")
     env_extra = {
         'OTS_INPUT': os.path.abspath(glb).replace('\\', '/'),
         'OTS_HEIGHT': str(height),
@@ -797,14 +941,93 @@ def run_pipeline(pmx, vmd=None, frame=1, height=380, formats='litematic,schem', 
     }
     env = os.environ.copy()
     env.update(env_extra)
-    r = subprocess.run(['npx', 'ts-node', '--files', './tools/run-headless.ts'],
-                       cwd=OTS_DIR, env=_with_node_path(env), capture_output=True, text=True,
-                       timeout=1200, encoding='utf-8', errors='replace', shell=True,
-                       creationflags=_SUBPROC_FLAGS)
-    out = (r.stdout or '') + (r.stderr or '')
-    for line in out.splitlines()[-10:]:
-        log(line)
-    ok = 'Written:' in out
+    _purged = _prepare_ots_env(env, colour)
+    if _purged:
+        log(f"[环境] 已忽略父进程残留的调参变量：{', '.join(_purged)}（要做实验请改 tools/headless-config.ts）")
+    # [2026-12-12] 大场景要更大的 V8 堆：默认 4GB 在 1024 格就会溢出。
+    # 堆外（TypedArray/Buffer）不受此限制，这里只是把堆上限按高度放宽。
+    heap_mb, stage_timeout = _ots_resource_budget(height)
+    if heap_mb:
+        env['NODE_OPTIONS'] = f'--max-old-space-size={heap_mb}'
+    log(f"[资源] Node 堆上限 {heap_mb} MB，超时 {stage_timeout} 秒")
+    # [2026-12-12] 内存预警：小内存机器拉到高高度会跑到一半堆溢出，
+    # 提前把「可用 vs 预计峰值」摆到日志里，别让人对着"OTS 阶段失败"猜。
+    _mv = memory_verdict(height, formats)
+    if _mv['avail']:
+        log(f"[内存] 可用 {_mv['avail']:.1f} GB，本档预计峰值 {_mv['est']:.1f} GB")
+        if _mv['level'] == 'risk':
+            log("[内存] ⚠ 预计峰值已超过可用内存的 75%，可能中途失败：建议降低高度，或只勾选 litematic")
+        elif _mv['level'] == 'warn':
+            log("[内存] 注意：内存偏紧，可能变慢；只勾选 litematic 更稳")
+    # [2026-12-12] 流式读子进程输出。原来用 capture_output=True，stdout 被整体缓冲到
+    # 进程退出才交给 Python——1024 格时阶段2 会静默 4 分钟，界面上看着像卡死。
+    # 改成 Popen + 读取线程 + 队列：日志逐行回显；主线程用带超时的 get 轮询，
+    # 这样体素化期间即使几分钟没有任何输出，超时也能正常触发（阻塞式 readline 会卡死）。
+    proc = subprocess.Popen(['npx', 'ts-node', '--files', './tools/run-headless.ts'],
+                            cwd=OTS_DIR, env=_with_node_path(env),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding='utf-8', errors='replace',
+                            shell=True, creationflags=_SUBPROC_FLAGS)
+    _q = queue.Queue()
+
+    def _pump(pipe):
+        try:
+            for ln in pipe:
+                _q.put(ln)
+        except (OSError, ValueError):
+            pass          # 进程被 kill 时管道先关闭，属正常收尾
+        finally:
+            _q.put(None)
+
+    threading.Thread(target=_pump, args=(proc.stdout,), daemon=True).start()
+
+    out_lines = []
+    deadline = __import__('time').time() + stage_timeout
+    timed_out = False
+    while True:
+        remain = deadline - __import__('time').time()
+        if remain <= 0:
+            timed_out = True
+            proc.kill()
+            break
+        try:
+            line = _q.get(timeout=min(10.0, remain))
+        except queue.Empty:
+            continue      # 静默期：回来继续查超时
+        if line is None:
+            break
+        line = line.rstrip()
+        if line:
+            out_lines.append(line)
+            log(line)         # 边跑边回显：Voxelising / Assigning / Exporting 都能实时看到
+
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
+    try:
+        proc.stdout.close()
+    except (OSError, ValueError):
+        pass
+    if timed_out:
+        log(f"[错误] OTS 阶段超时（{stage_timeout} 秒），已终止")
+    _joined = '\n'.join(out_lines)
+    ok = 'Written:' in _joined
+    # [2026-12-12] 堆溢出识别：原来只报"阶段失败"，用户看不出是内存不够（C）
+    if not ok:
+        _low = _joined.lower()
+        _oom = ('javascript heap out of memory' in _low
+                or 'invalid string length' in _low
+                or 'allocation failed' in _low
+                or proc.returncode in (134, -1073740791))
+        if _oom:
+            _av, _es = avail_ram_gb(), estimate_peak_gb(height, formats)
+            log("[内存] ❌ Node 堆溢出 / 内存分配失败 —— 这台机器的内存不够这一档")
+            log(f"[内存] 本次可用 {_av:.1f} GB，本档预计峰值 {_es:.1f} GB")
+            if _av > _es * 1.15:
+                log("[内存] 系统内存看着够：更可能是堆上限被外部 NODE_OPTIONS 压低了，检查环境变量")
+            log("[内存] 建议：把高度降到 512 以下；或只勾选 litematic（schem 峰值高约 40%）；关掉其他占内存的程序")
     log("[完成] 成品在 mmdmc\\exports\\ 下" if ok else "[错误] OTS 阶段失败")
     return ok
 
@@ -815,10 +1038,16 @@ def main():
     pmx = sys.argv[1]
     vmd = sys.argv[2] if len(sys.argv) >= 3 and sys.argv[2].lower() != 'none' else None
     frame = int(sys.argv[3]) if len(sys.argv) >= 4 else 1
-    height = int(sys.argv[4]) if len(sys.argv) >= 5 else 380
+    try:
+        height = int(sys.argv[4]) if len(sys.argv) >= 5 else 380
+    except ValueError:
+        print(f"[提示] 高度参数不是整数，按默认 380 处理（允许 {MIN_HEIGHT}~{MAX_HEIGHT}）")
+        height = 380
     formats = sys.argv[5] if len(sys.argv) >= 6 else 'litematic,schem'
+    # [2026-12-12] 第 6 参数：enhance（默认）/ original
+    colour = sys.argv[6] if len(sys.argv) >= 7 else 'enhance'
 
-    run_pipeline(pmx, vmd, frame, height, formats)
+    run_pipeline(pmx, vmd, frame, height, formats, colour=colour)
 
 if __name__ == '__main__':
     main()
